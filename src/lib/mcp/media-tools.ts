@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { McpRichToolOutput, McpToolContentBlock, ToolDefinition } from './types';
 import { logAiAuditEvent } from './audit';
+import { ZAHI_MEDIA_VIEWER_WIDGET_URI } from './media-widget';
 import {
   attachMediaToContent,
   createPendingMediaUpload,
@@ -540,10 +541,16 @@ export const MEDIA_TOOLS: Record<string, ToolDefinition> = {
   get_media_image: {
     name: 'get_media_image',
     description:
-      'Retrieve actual image content from Zahi as native MCP image content block(s) for multimodal visual inspection, alongside structured original metadata, attachment references, and a short-lived original download URL. Accepts media_asset_id or content_item_id (with optional 1-based attachment_index or include_all=true). Use detail="high" for screenshots or fine text. Never alters stored originals.',
+      'Retrieve actual image content from Zahi as native MCP image content block(s) for multimodal visual inspection, alongside an inline ChatGPT Skybridge viewer widget, structured original metadata, attachment references, and a short-lived original download URL. Accepts media_asset_id or content_item_id (with optional 1-based attachment_index or include_all=true). Use detail="high" for screenshots or fine text. Never alters stored originals.',
     category: 'read',
     requiredScopes: ['content:read'],
     schema: getMediaImageToolSchema,
+    meta: {
+      'openai/outputTemplate': ZAHI_MEDIA_VIEWER_WIDGET_URI,
+      'openai/widgetAccessible': true,
+      'openai/toolInvocation/invoking': 'Retrieving image from Zahi…',
+      'openai/toolInvocation/invoked': 'Image retrieved from Zahi',
+    },
     execute: async (c, v: z.infer<typeof getMediaImageToolSchema>): Promise<McpRichToolOutput> => {
       const items = await retrieveMediaForVisualInspection(
         c.supabase,
@@ -563,6 +570,10 @@ export const MEDIA_TOOLS: Record<string, ToolDefinition> = {
           type: 'image',
           data: item.imageBase64,
           mimeType: item.imageMimeType,
+          annotations: {
+            audience: ['user', 'assistant'],
+            priority: 1.0,
+          },
         });
       }
 
@@ -581,6 +592,10 @@ export const MEDIA_TOOLS: Record<string, ToolDefinition> = {
       content.push({
         type: 'text',
         text: JSON.stringify(structuredPayload, null, 2),
+        annotations: {
+          audience: ['assistant'],
+          priority: 0.8,
+        },
       });
 
       return {

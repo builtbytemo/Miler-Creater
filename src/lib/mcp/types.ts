@@ -69,6 +69,11 @@ export interface ToolExecutionResult<T = unknown> {
   error?: ToolError;
 }
 
+export interface McpContentAnnotations {
+  audience?: Array<'user' | 'assistant'>;
+  priority?: number;
+}
+
 /**
  * Native MCP multimodal content block returned directly in CallToolResult.content.
  */
@@ -76,11 +81,13 @@ export type McpToolContentBlock =
   | {
       type: 'text';
       text: string;
+      annotations?: McpContentAnnotations;
     }
   | {
       type: 'image';
       data: string;
       mimeType: string;
+      annotations?: McpContentAnnotations;
     }
   | {
       type: 'resource';
@@ -89,6 +96,7 @@ export type McpToolContentBlock =
         mimeType?: string;
         blob: string;
       };
+      annotations?: McpContentAnnotations;
     }
   | {
       type: 'resource_link';
@@ -96,6 +104,7 @@ export type McpToolContentBlock =
       name: string;
       mimeType?: string;
       description?: string;
+      annotations?: McpContentAnnotations;
     };
 
 /**
