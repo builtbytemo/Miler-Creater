@@ -508,7 +508,7 @@ describe('Bidirectional MCP Media Retrieval, Visual Inspection & Original Fideli
     expect((tampered.error?.details as any)?.media_error_code).toBe('INTEGRITY_MISMATCH');
   });
 
-  it('exposes OpenAI Apps SDK outputTemplate metadata on get_media_image and serves the Skybridge widget resource via MCP resources/list and resources/read', async () => {
+  it('exposes OpenAI Apps SDK outputTemplate metadata on get_media_image and serves the Skybridge widget resource via MCP resources/list and resources/read on both 2026-07-28 and 2025-11-25', async () => {
     const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://zcpdpizrbaaekteurwup.supabase.co';
     try {
@@ -517,15 +517,26 @@ describe('Bidirectional MCP Media Retrieval, Visual Inspection & Original Fideli
         responseMode: 'json',
       });
 
-      async function sendMethod(method: string, params: Record<string, unknown>) {
+      async function sendMethod(
+        method: string,
+        params: Record<string, unknown>,
+        protocolVersion: '2026-07-28' | '2025-11-25'
+      ) {
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
-          'MCP-Protocol-Version': '2026-07-28',
-          'MCP-Method': method,
+          'MCP-Protocol-Version': protocolVersion,
         };
-        if (typeof params.uri === 'string') {
-          headers['MCP-Name'] = params.uri;
+        const reqParams: Record<string, unknown> = { ...params };
+        if (protocolVersion === '2026-07-28') {
+          headers['MCP-Method'] = method;
+          if (typeof params.uri === 'string') {
+            headers['MCP-Name'] = params.uri;
+          }
+          reqParams._meta = {
+            [PROTOCOL_VERSION_META_KEY]: protocolVersion,
+            [CLIENT_CAPABILITIES_META_KEY]: {},
+          };
         }
         const req = new Request('http://localhost:3000/api/mcp', {
           method: 'POST',
@@ -534,47 +545,53 @@ describe('Bidirectional MCP Media Retrieval, Visual Inspection & Original Fideli
             jsonrpc: '2.0',
             id: 1,
             method,
-            params: {
-              ...params,
-              _meta: {
-                [PROTOCOL_VERSION_META_KEY]: '2026-07-28',
-                [CLIENT_CAPABILITIES_META_KEY]: {},
-              },
-            },
+            params: reqParams,
           }),
         });
         const res = await handler.fetch(req);
         expect(res.status).toBe(200);
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('text/event-stream')) {
+          const raw = await res.text();
+          const dataLine = raw
+            .split('\n')
+            .map((line) => line.trim())
+            .find((line) => line.startsWith('data: '));
+          expect(dataLine).toBeDefined();
+          return JSON.parse(dataLine!.slice(6)) as { result: Record<string, any> };
+        }
         return (await res.json()) as { result: Record<string, any> };
       }
 
-      // 1. tools/list advertises openai/outputTemplate on get_media_image
-      const toolsRes = await sendMethod('tools/list', {});
-      const imgTool = toolsRes.result.tools.find((t: any) => t.name === 'get_media_image');
-      expect(imgTool?._meta?.['openai/outputTemplate']).toBe(ZAHI_MEDIA_VIEWER_WIDGET_URI);
-      expect(imgTool?._meta?.['openai/widgetAccessible']).toBe(true);
+      for (const ver of ['2026-07-28', '2025-11-25'] as const) {
+        // 1. tools/list advertises openai/outputTemplate on get_media_image
+        const toolsRes = await sendMethod('tools/list', {}, ver);
+        const imgTool = toolsRes.result.tools.find((t: any) => t.name === 'get_media_image');
+        expect(imgTool?._meta?.['openai/outputTemplate']).toBe(ZAHI_MEDIA_VIEWER_WIDGET_URI);
+        expect(imgTool?._meta?.['openai/widgetAccessible']).toBe(true);
 
-      // 2. resources/list advertises ui://widget/zahi-media-viewer.html with text/html+skybridge
-      const listRes = await sendMethod('resources/list', {});
-      const widgetRes = listRes.result.resources.find(
-        (r: any) => r.uri === ZAHI_MEDIA_VIEWER_WIDGET_URI
-      );
-      expect(widgetRes).toBeDefined();
-      expect(widgetRes.mimeType).toBe(ZAHI_MEDIA_VIEWER_MIME_TYPE);
+        // 2. resources/list advertises ui://widget/zahi-media-viewer.html with text/html+skybridge
+        const listRes = await sendMethod('resources/list', {}, ver);
+        const widgetRes = listRes.result.resources.find(
+          (r: any) => r.uri === ZAHI_MEDIA_VIEWER_WIDGET_URI
+        );
+        expect(widgetRes).toBeDefined();
+        expect(widgetRes.mimeType).toBe(ZAHI_MEDIA_VIEWER_MIME_TYPE);
 
-      // 3. resources/read returns self-contained XSS-safe HTML + strict CSP allowlist
-      const readRes = await sendMethod('resources/read', { uri: ZAHI_MEDIA_VIEWER_WIDGET_URI });
-      const content = readRes.result.contents[0];
-      expect(content.uri).toBe(ZAHI_MEDIA_VIEWER_WIDGET_URI);
-      expect(content.mimeType).toBe(ZAHI_MEDIA_VIEWER_MIME_TYPE);
-      expect(content._meta?.['openai/widgetCSP']?.resource_domains).toContain(
-        'https://zcpdpizrbaaekteurwup.supabase.co'
-      );
-      expect(content._meta?.['openai/widgetCSP']?.resource_domains).not.toContain('*');
-      expect(content.text).toContain('openai:set_globals');
-      expect(content.text).toContain('Download original');
-      expect(content.text).toContain('short-lived signed link may have expired');
-      expect(content.text).not.toContain('innerHTML');
+        // 3. resources/read returns self-contained XSS-safe HTML + strict CSP allowlist
+        const readRes = await sendMethod('resources/read', { uri: ZAHI_MEDIA_VIEWER_WIDGET_URI }, ver);
+        const content = readRes.result.contents[0];
+        expect(content.uri).toBe(ZAHI_MEDIA_VIEWER_WIDGET_URI);
+        expect(content.mimeType).toBe(ZAHI_MEDIA_VIEWER_MIME_TYPE);
+        expect(content._meta?.['openai/widgetCSP']?.resource_domains).toContain(
+          'https://zcpdpizrbaaekteurwup.supabase.co'
+        );
+        expect(content._meta?.['openai/widgetCSP']?.resource_domains).not.toContain('*');
+        expect(content.text).toContain('openai:set_globals');
+        expect(content.text).toContain('Download original');
+        expect(content.text).toContain('short-lived signed link may have expired');
+        expect(content.text).not.toContain('innerHTML');
+      }
 
       // Direct helper invariants
       const csp = getMediaWidgetCspConfig();
