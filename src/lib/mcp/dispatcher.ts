@@ -32,6 +32,10 @@
  */
 
 import { WORKSPACE_TOOLS } from './workspace-tools';
+import { MEDIA_TOOLS } from './media-tools';
+import { attachMediaToContent, listContentMedia } from '@/lib/services/media-service';
+import { MediaValidationError } from '@/lib/media/inspect';
+import { SsrfValidationError } from '@/lib/media/ssrf';
 
 import type {
   AIExecutionContext,
@@ -94,6 +98,7 @@ import { DEFAULT_TIMEZONE } from '@/lib/temporal/timezone';
 
 export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   ...WORKSPACE_TOOLS,
+  ...MEDIA_TOOLS,
   // --- 1. get_workspace_summary ---
   get_workspace_summary: {
     name: 'get_workspace_summary',
@@ -177,12 +182,19 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   get_content_details: {
     name: 'get_content_details',
     description:
-      'Get full details for a single content item, including post body, tags, notes, and platform scheduling.',
+      'Get full details for a single content item, including post body, tags, notes, platform scheduling, and attached original media metadata.',
     category: 'read',
     requiredScopes: ['content:read'],
     schema: getContentDetailsInputSchema,
     execute: async (context: AIExecutionContext, input: GetContentDetailsInput) => {
-      return await getContentItemById(context.supabase, context.workspaceId, input.content_id);
+      const item = await getContentItemById(context.supabase, context.workspaceId, input.content_id);
+      if (!item) return null;
+      try {
+        const attachments = await listContentMedia(context.supabase, context.workspaceId, item.id);
+        return { ...item, attachments };
+      } catch {
+        return item;
+      }
     },
   },
 
@@ -316,17 +328,34 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   create_content_item: {
     name: 'create_content_item',
     description:
-      'Create a social content idea or scheduled draft for LinkedIn, Reddit, Threads, or X. Supports either scheduled_at (ISO 8601) or scheduled_date (YYYY-MM-DD) with scheduled_hour (1-12), scheduled_minute (0-59), and scheduled_meridiem (AM/PM) in the workspace timezone.',
+      'Create a social content idea or scheduled draft for LinkedIn, Reddit, Threads, or X. Supports either scheduled_at (ISO 8601) or scheduled_date (YYYY-MM-DD) with scheduled_hour (1-12), scheduled_minute (0-59), and scheduled_meridiem (AM/PM) in the workspace timezone, plus optional media_asset_ids to attach uploaded images.',
     category: 'write',
     requiredScopes: ['content:write'],
     schema: createContentItemInputSchema,
     execute: async (context: AIExecutionContext, input: CreateContentItemInput) => {
-      const resolved = resolveMcpContentSchedule(input, context.timeZone);
+      const { media_asset_ids, ...contentInput } = input;
+      const resolved = resolveMcpContentSchedule(contentInput, context.timeZone);
       const payload =
         resolved.scheduled_at && resolved.status === 'idea'
           ? { ...resolved, status: 'scheduled' as const }
           : resolved;
-      return await createContentItem(context.supabase, context.workspaceId, payload, context.userId);
+      const created = await createContentItem(
+        context.supabase,
+        context.workspaceId,
+        payload,
+        context.userId
+      );
+      if (media_asset_ids && media_asset_ids.length > 0) {
+        const attachments = await attachMediaToContent(
+          context.supabase,
+          context.workspaceId,
+          created.id,
+          media_asset_ids,
+          { userId: context.userId }
+        );
+        return { ...created, attachments };
+      }
+      return created;
     },
   },
 
@@ -334,13 +363,32 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   update_content_item: {
     name: 'update_content_item',
     description:
-      'Update an existing content item (title, body, platform, status, scheduled date/time with AM/PM, tags, notes).',
+      'Update an existing content item (title, body, platform, status, scheduled date/time with AM/PM, tags, notes, or attach media_asset_ids).',
     category: 'write',
     requiredScopes: ['content:write'],
     schema: updateContentItemInputSchema,
     execute: async (context: AIExecutionContext, input: UpdateContentItemInput) => {
-      const { content_id, ...updates } = resolveMcpContentSchedule(input, context.timeZone);
-      return await updateContentItem(context.supabase, context.workspaceId, content_id, updates);
+      const { content_id, media_asset_ids, ...updates } = resolveMcpContentSchedule(
+        input,
+        context.timeZone
+      );
+      const updated = await updateContentItem(
+        context.supabase,
+        context.workspaceId,
+        content_id,
+        updates
+      );
+      if (media_asset_ids && media_asset_ids.length > 0) {
+        const attachments = await attachMediaToContent(
+          context.supabase,
+          context.workspaceId,
+          updated.id,
+          media_asset_ids,
+          { userId: context.userId }
+        );
+        return { ...updated, attachments };
+      }
+      return updated;
     },
   },
 
@@ -543,6 +591,29 @@ export async function dispatchTool(
         error: {
           code: 'DEPENDENCY_ERROR',
           message: rawMessage,
+        },
+      };
+    }
+
+    if (err instanceof MediaValidationError) {
+      return {
+        success: false,
+        tool: toolName,
+        error: {
+          code: 'INVALID_OPERATION',
+          message: err.message,
+          details: { media_error_code: err.code },
+        },
+      };
+    }
+
+    if (err instanceof SsrfValidationError) {
+      return {
+        success: false,
+        tool: toolName,
+        error: {
+          code: 'INVALID_OPERATION',
+          message: err.message,
         },
       };
     }

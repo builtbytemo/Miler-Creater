@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { connection } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getContentItems, getIdeaInboxItems, getSocialAccounts } from '@/lib/services/content-service';
+import { listMediaForContentItems } from '@/lib/services/media-service';
 import { WorkspaceShell } from '@/components/layout/WorkspaceShell';
 import { ContentWorkspace } from '@/components/content/ContentWorkspace';
 import { DEFAULT_TIMEZONE, isValidTimeZone, normalizeTimeZone } from '@/lib/temporal/timezone';
@@ -91,11 +92,38 @@ export default async function ContentPage({ searchParams }: ContentPageProps = {
 
   const projects = projectsResult.data || [];
 
+  const allContentIds = Array.from(
+    new Set([...initialItems.map((i) => i.id), ...initialIdeas.map((i) => i.id)])
+  );
+  let mediaByContentId = new Map<string, Awaited<ReturnType<typeof listMediaForContentItems>> extends Map<string, infer V> ? V : never>();
+  if (allContentIds.length > 0) {
+    try {
+      mediaByContentId = await listMediaForContentItems(supabase, workspace.id, allContentIds);
+    } catch {
+      // Gracefully degrade if media storage tables are unavailable
+    }
+  }
+
+  const hydratedItems =
+    mediaByContentId.size > 0
+      ? initialItems.map((item) => ({
+          ...item,
+          attachments: mediaByContentId.get(item.id) ?? [],
+        }))
+      : initialItems;
+  const hydratedIdeas =
+    mediaByContentId.size > 0
+      ? initialIdeas.map((item) => ({
+          ...item,
+          attachments: mediaByContentId.get(item.id) ?? [],
+        }))
+      : initialIdeas;
+
   return (
     <WorkspaceShell workspaceName={workspace.name} maxWidth="wide" mainClassName="space-y-6">
       <ContentWorkspace
-          initialItems={initialItems}
-          initialIdeas={initialIdeas}
+          initialItems={hydratedItems}
+          initialIdeas={hydratedIdeas}
           workspaceId={workspace.id}
           socialAccounts={socialAccounts}
           projects={projects}

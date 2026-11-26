@@ -20,6 +20,14 @@ export type NotificationChannel = 'in_app' | 'email';
 export type NotificationStatus = 'pending' | 'delivered' | 'failed' | 'dismissed';
 export type AIConfirmationStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 export type AuditActorType = 'user' | 'ai_client' | 'system';
+export type MediaAssetStatus = 'pending' | 'ready' | 'failed';
+export type MediaFileFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'avif' | 'tiff';
+export type MediaSourceType =
+  | 'web_upload'
+  | 'mcp_file_param'
+  | 'mcp_signed_upload'
+  | 'mcp_url_import'
+  | 'mcp_base64';
 
 export interface Database {
   public: {
@@ -824,6 +832,117 @@ export interface Database {
           user_agent?: string | null;
           created_at?: string;
         };        Relationships: [];
+      };
+      media_assets: {
+        Row: {
+          id: string;
+          workspace_id: string;
+          status: MediaAssetStatus;
+          storage_bucket: string;
+          storage_path: string;
+          preview_storage_path: string | null;
+          sha256: string | null;
+          original_filename: string;
+          mime_type: string;
+          file_format: MediaFileFormat;
+          size_bytes: number;
+          width: number | null;
+          height: number | null;
+          has_alpha: boolean | null;
+          color_profile: string | null;
+          exif_orientation: number | null;
+          metadata: Json;
+          source_type: MediaSourceType;
+          source_metadata: Json;
+          upload_expires_at: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          workspace_id: string;
+          status?: MediaAssetStatus;
+          storage_bucket?: string;
+          storage_path: string;
+          preview_storage_path?: string | null;
+          sha256?: string | null;
+          original_filename: string;
+          mime_type: string;
+          file_format: MediaFileFormat;
+          size_bytes: number;
+          width?: number | null;
+          height?: number | null;
+          has_alpha?: boolean | null;
+          color_profile?: string | null;
+          exif_orientation?: number | null;
+          metadata?: Json;
+          source_type?: MediaSourceType;
+          source_metadata?: Json;
+          upload_expires_at?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          workspace_id?: string;
+          status?: MediaAssetStatus;
+          storage_bucket?: string;
+          storage_path?: string;
+          preview_storage_path?: string | null;
+          sha256?: string | null;
+          original_filename?: string;
+          mime_type?: string;
+          file_format?: MediaFileFormat;
+          size_bytes?: number;
+          width?: number | null;
+          height?: number | null;
+          has_alpha?: boolean | null;
+          color_profile?: string | null;
+          exif_orientation?: number | null;
+          metadata?: Json;
+          source_type?: MediaSourceType;
+          source_metadata?: Json;
+          upload_expires_at?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      content_media_attachments: {
+        Row: {
+          id: string;
+          workspace_id: string;
+          content_item_id: string;
+          media_asset_id: string;
+          sort_order: number;
+          alt_text: string | null;
+          created_by: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          workspace_id: string;
+          content_item_id: string;
+          media_asset_id: string;
+          sort_order?: number;
+          alt_text?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          workspace_id?: string;
+          content_item_id?: string;
+          media_asset_id?: string;
+          sort_order?: number;
+          alt_text?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
       };
     };
     Views: {

@@ -13,7 +13,7 @@ export async function resolveAuthorizedWorkspace(
   supabase: SupabaseClient<Database>,
   userId: string,
   requestedWorkspaceId?: string | null
-): Promise<{ workspaceId?: string; error?: string }> {
+): Promise<{ workspaceId?: string; role?: string; error?: string }> {
   if (requestedWorkspaceId) {
     const { data: member, error } = await supabase
       .from('workspace_members')
@@ -25,13 +25,13 @@ export async function resolveAuthorizedWorkspace(
     if (error || !member) {
       return { error: 'Unauthorized: You do not have access to this workspace' };
     }
-    return { workspaceId: requestedWorkspaceId };
+    return { workspaceId: requestedWorkspaceId, role: member.role };
   }
 
   // Fall back to the user's first active workspace membership
   const { data: defaultMember, error } = await supabase
     .from('workspace_members')
-    .select('workspace_id')
+    .select('workspace_id, role')
     .eq('user_id', userId)
     .limit(1)
     .maybeSingle();
@@ -40,5 +40,5 @@ export async function resolveAuthorizedWorkspace(
     return { error: 'No active workspace membership found' };
   }
 
-  return { workspaceId: defaultMember.workspace_id };
+  return { workspaceId: defaultMember.workspace_id, role: defaultMember.role };
 }

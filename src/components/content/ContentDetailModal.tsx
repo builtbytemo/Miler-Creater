@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useId } from 'react';
+import { useState, useId, useEffect } from 'react';
 import {
   X,
   Calendar,
@@ -29,6 +29,9 @@ import { PLATFORM_CONFIG, STATUS_CONFIG, ACTION_CONFIG } from './ContentCard';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useDialog } from '@/lib/hooks/use-dialog';
 import { ScheduleDateTimePicker } from './ScheduleDateTimePicker';
+import { ContentMediaSection } from './ContentMediaSection';
+import { listContentMediaAction } from '@/lib/actions/media-actions';
+import type { ContentMediaAttachmentWithAsset } from '@/lib/services/media-service';
 
 interface ProjectOption {
   id: string;
@@ -120,6 +123,33 @@ export function ContentDetailModal({
   const [isDeleting, setIsDeleting] = useState(false);
   const [isConfirmingArchive, setIsConfirmingArchive] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<ContentMediaAttachmentWithAsset[]>(
+    item.attachments ?? []
+  );
+
+  // Refresh signed URLs and attachment list when modal opens for a content item
+  useEffect(() => {
+    if (!isOpen || !currentItem.id) return;
+    let cancelled = false;
+    void listContentMediaAction(workspaceId, currentItem.id).then((res) => {
+      if (!cancelled && res.success && res.data) {
+        setAttachments(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, workspaceId, currentItem.id]);
+
+  const handleAttachmentsChange = (nextAttachments: ContentMediaAttachmentWithAsset[]) => {
+    setAttachments(nextAttachments);
+    const updatedItem: ContentItemWithMeta = {
+      ...currentItem,
+      attachments: nextAttachments,
+    };
+    setCurrentItem(updatedItem);
+    onContentUpdated?.(updatedItem);
+  };
 
   const titleId = useId();
   const dialogRef = useDialog(
@@ -136,6 +166,7 @@ export function ContentDetailModal({
     setPrevUserTimeZone(userTimeZone);
     const tRef = getTargetReference(item.target_reference);
     setCurrentItem(item);
+    setAttachments(item.attachments ?? []);
     setIsEditing(false);
     setIsDeleteConfirmOpen(false);
     setIsConfirmingArchive(false);
@@ -281,8 +312,9 @@ export function ContentDetailModal({
       }
 
       if (res.data) {
-        setCurrentItem(res.data);
-        onContentUpdated?.(res.data);
+        const merged = { ...res.data, attachments };
+        setCurrentItem(merged);
+        onContentUpdated?.(merged);
       }
       setIsEditing(false);
     } catch (err) {
@@ -697,6 +729,18 @@ export function ContentDetailModal({
                 />
               </div>
 
+              {/* Media Attachments (Edit Mode) */}
+              <div className="border border-[var(--border-subtle)] rounded-[var(--radius-md)] p-3.5 bg-[var(--bg-surface-muted)]/40">
+                <ContentMediaSection
+                  workspaceId={workspaceId}
+                  contentItemId={currentItem.id}
+                  contentTitle={currentItem.title}
+                  attachments={attachments}
+                  editable={true}
+                  onAttachmentsChange={handleAttachmentsChange}
+                />
+              </div>
+
               {/* Target Reference (Collapsible) */}
               <div className="border border-[var(--border-subtle)] rounded-[var(--radius-md)] p-3.5 bg-[var(--bg-surface-muted)] space-y-3">
                 <button
@@ -819,6 +863,20 @@ export function ContentDetailModal({
                   </span>
                 </div>
               </div>
+
+              {/* Media Attachments (View Mode) */}
+              {attachments.length > 0 && (
+                <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface-muted)]/40 border border-[var(--border-subtle)] p-3.5">
+                  <ContentMediaSection
+                    workspaceId={workspaceId}
+                    contentItemId={currentItem.id}
+                    contentTitle={currentItem.title}
+                    attachments={attachments}
+                    editable={false}
+                    onAttachmentsChange={handleAttachmentsChange}
+                  />
+                </div>
+              )}
 
               {/* Metadata Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
