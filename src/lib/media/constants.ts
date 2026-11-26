@@ -28,6 +28,26 @@ export const PREVIEW_SIZE_THRESHOLD_BYTES = Math.round(1.5 * 1024 * 1024);
 export const PREVIEW_DIMENSION_THRESHOLD_PX = 2000;
 export const PREVIEW_MAX_EDGE_PX = 800;
 
+/**
+ * Predictable transport & memory ceilings for MCP multimodal image retrieval.
+ * Keeps base64-expanded JSON-RPC responses safely under Vercel's 4.5 MB response cap.
+ */
+export const MCP_VISUAL_STANDARD_MAX_BYTES = Math.round(1.5 * 1024 * 1024); // ~2.0 MB base64
+export const MCP_VISUAL_HIGH_MAX_BYTES = Math.round(2.8 * 1024 * 1024); // ~3.73 MB base64
+export const MCP_VISUAL_STANDARD_MAX_EDGE_PX = 1600;
+export const MCP_VISUAL_HIGH_MAX_EDGE_PX = 2400;
+export const MCP_ORIGINAL_INLINE_MAX_BYTES = Math.round(2.8 * 1024 * 1024); // ~3.73 MB base64
+export const MCP_MULTI_IMAGE_MAX_COUNT = 4;
+export const MCP_MULTI_IMAGE_TOTAL_BUDGET_BYTES = Math.round(2.8 * 1024 * 1024);
+
+/** Formats natively supported by multimodal vision models (PNG, JPEG, WebP, GIF). */
+export const VISION_COMPATIBLE_FORMATS: ReadonlySet<MediaFileFormat> = new Set([
+  'png',
+  'jpeg',
+  'webp',
+  'gif',
+]);
+
 export const SUPPORTED_MEDIA_FORMATS: readonly MediaFileFormat[] = [
   'png',
   'jpeg',

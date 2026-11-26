@@ -64,6 +64,8 @@ export const AI_TOKEN_SCOPE_DETAILS: readonly AiTokenScopeDescriptor[] = [
       'list_scheduled_content',
       'list_content_media',
       'get_media_metadata',
+      'get_media_image',
+      'get_media_original',
       'get_media_download_url',
       'list_workspace_media',
       'get_workspace_summary', 'get_calendar', 'list_projects', 'list_notifications', 'get_reminder_preferences', 'list_social_accounts', 'delete_content_item',

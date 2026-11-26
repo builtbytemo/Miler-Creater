@@ -13,16 +13,26 @@ import {
   FORMAT_TO_MIME,
   getMaxMediaFileSizeBytes,
   MAX_ATTACHMENTS_PER_CONTENT,
+  MCP_MULTI_IMAGE_MAX_COUNT,
+  MCP_MULTI_IMAGE_TOTAL_BUDGET_BYTES,
+  MCP_ORIGINAL_INLINE_MAX_BYTES,
+  MCP_VISUAL_HIGH_MAX_BYTES,
+  MCP_VISUAL_HIGH_MAX_EDGE_PX,
+  MCP_VISUAL_STANDARD_MAX_BYTES,
+  MCP_VISUAL_STANDARD_MAX_EDGE_PX,
   MEDIA_STORAGE_BUCKET,
   MIME_TO_FORMAT,
   SIGNED_DOWNLOAD_TTL_SECONDS,
   SIGNED_PREVIEW_TTL_SECONDS,
   UPLOAD_TICKET_TTL_MS,
+  VISION_COMPATIBLE_FORMATS,
 } from '@/lib/media/constants';
 import {
+  computeSha256,
   generateSeparatePreviewDerivative,
   inspectImageBuffer,
   MediaValidationError,
+  renderVisualInspectionDerivative,
   sanitizeDownloadFilename,
   sanitizeOriginalFilename,
 } from '@/lib/media/inspect';
@@ -1082,18 +1092,26 @@ export async function getMediaAssetById(
 export async function listWorkspaceMedia(
   supabase: SupabaseClient<Database>,
   workspaceId: string,
-  options: { limit?: number; offset?: number } = {}
+  options: { limit?: number; offset?: number; search?: string } = {}
 ): Promise<MediaAssetWithUrls[]> {
   const limit = Math.min(Math.max(options.limit ?? 30, 1), 100);
   const offset = Math.max(options.offset ?? 0, 0);
 
-  const { data: assets, error } = await supabase
+  let query = supabase
     .from('media_assets')
     .select('*')
     .eq('workspace_id', workspaceId)
     .eq('status', 'ready')
-    .order('created_at', { ascending: false })
-    .range(offset, offset + limit - 1);
+    .order('created_at', { ascending: false });
+
+  if (options.search && options.search.trim().length > 0) {
+    const term = options.search.trim().replace(/[%_]/g, '');
+    if (term.length > 0) {
+      query = query.ilike('original_filename', `%${term}%`);
+    }
+  }
+
+  const { data: assets, error } = await query.range(offset, offset + limit - 1);
 
   if (error || !assets) {
     return [];
@@ -1213,4 +1231,438 @@ export async function cleanupExpiredPendingMedia(
   }
 
   return { cleanedCount: expired.length };
+}
+
+// -----------------------------------------------------------------------------
+// BIDIRECTIONAL MCP RETRIEVAL: VISUAL INSPECTION & ORIGINAL FILE TRANSFER
+// -----------------------------------------------------------------------------
+
+export interface MediaAttachmentReferenceSummary {
+  attachment_id: string;
+  content_item_id: string;
+  sort_order: number;
+  alt_text: string | null;
+  content_title: string | null;
+  content_platform: string | null;
+  content_status: string | null;
+  content_scheduled_at: string | null;
+}
+
+export interface MediaRetrievalTarget {
+  mediaAssetId?: string | null;
+  contentItemId?: string | null;
+  /** 1-based attachment index when resolving from contentItemId (defaults to 1). */
+  attachmentIndex?: number;
+  /** Retrieve multiple attachments on a content item (up to MCP_MULTI_IMAGE_MAX_COUNT). */
+  includeAll?: boolean;
+}
+
+export interface VisualInspectionItemResult {
+  imageBase64: string;
+  imageMimeType: string;
+  metadata: {
+    media_asset_id: string;
+    original_filename: string;
+    mime_type: string;
+    file_format: MediaFileFormat;
+    original_dimensions: { width: number | null; height: number | null };
+    original_size_bytes: number;
+    sha256: string;
+    has_alpha: boolean | null;
+    color_profile: string | null;
+    exif_orientation: number | null;
+    source_type: MediaSourceType;
+    representation: 'original' | 'preview';
+    returned_mime_type: string;
+    returned_size_bytes: number;
+    returned_dimensions: { width: number | null; height: number | null };
+    preview_reason: string | null;
+    integrity_verified: boolean;
+    attachment_references: MediaAttachmentReferenceSummary[];
+    original_download_url: string;
+    original_download_expires_in_seconds: number;
+  };
+}
+
+export interface OriginalFileRetrievalResult {
+  delivery_method: 'inline_original_resource' | 'signed_download_url';
+  reason: string | null;
+  resourceUri: string;
+  inlineBase64: string | null;
+  metadata: {
+    media_asset_id: string;
+    original_filename: string;
+    mime_type: string;
+    file_format: MediaFileFormat;
+    original_dimensions: { width: number | null; height: number | null };
+    original_size_bytes: number;
+    sha256: string;
+    has_alpha: boolean | null;
+    color_profile: string | null;
+    exif_orientation: number | null;
+    source_type: MediaSourceType;
+    integrity_verified: boolean;
+    attachment_references: MediaAttachmentReferenceSummary[];
+    download_url: string;
+    download_expires_in_seconds: number;
+    inline_max_bytes: number;
+  };
+}
+
+/**
+ * Lists all content item attachment references for a ready workspace media asset.
+ */
+export async function getMediaAttachmentReferences(
+  supabase: SupabaseClient<Database>,
+  workspaceId: string,
+  mediaAssetId: string
+): Promise<MediaAttachmentReferenceSummary[]> {
+  const { data: rows, error } = await supabase
+    .from('content_media_attachments')
+    .select('id, content_item_id, sort_order, alt_text')
+    .eq('workspace_id', workspaceId)
+    .eq('media_asset_id', mediaAssetId)
+    .order('sort_order', { ascending: true });
+
+  if (error || !rows || rows.length === 0) {
+    return [];
+  }
+
+  const contentIds = Array.from(new Set(rows.map((r) => r.content_item_id)));
+  const contentMap = new Map<
+    string,
+    { title: string | null; platform: string | null; status: string | null; scheduled_at: string | null }
+  >();
+
+  const { data: contents } = await supabase
+    .from('content_items')
+    .select('id, title, platform, status, scheduled_at')
+    .eq('workspace_id', workspaceId)
+    .in('id', contentIds);
+
+  for (const item of contents ?? []) {
+    contentMap.set(item.id, {
+      title: item.title,
+      platform: item.platform,
+      status: item.status,
+      scheduled_at: item.scheduled_at,
+    });
+  }
+
+  return rows.map((row) => {
+    const c = contentMap.get(row.content_item_id);
+    return {
+      attachment_id: row.id,
+      content_item_id: row.content_item_id,
+      sort_order: row.sort_order,
+      alt_text: row.alt_text,
+      content_title: c?.title ?? null,
+      content_platform: c?.platform ?? null,
+      content_status: c?.status ?? null,
+      content_scheduled_at: c?.scheduled_at ?? null,
+    };
+  });
+}
+
+/**
+ * Resolves one or more ready workspace media assets from either a direct `mediaAssetId`
+ * or a `contentItemId` + 1-based `attachmentIndex` (or all attachments up to max count).
+ * Strictly enforces workspace isolation.
+ */
+export async function resolveMediaAssetsForTarget(
+  supabase: SupabaseClient<Database>,
+  workspaceId: string,
+  target: MediaRetrievalTarget
+): Promise<MediaAssetRow[]> {
+  if (target.mediaAssetId) {
+    const { data: asset, error } = await supabase
+      .from('media_assets')
+      .select('*')
+      .eq('workspace_id', workspaceId)
+      .eq('id', target.mediaAssetId)
+      .eq('status', 'ready')
+      .maybeSingle();
+
+    if (error || !asset || !asset.sha256) {
+      throw new Error('Media asset not found in workspace');
+    }
+    return [asset];
+  }
+
+  if (target.contentItemId) {
+    await assertContentInWorkspace(supabase, workspaceId, target.contentItemId);
+
+    const { data: rows, error } = await supabase
+      .from('content_media_attachments')
+      .select('*, media_assets (*)')
+      .eq('workspace_id', workspaceId)
+      .eq('content_item_id', target.contentItemId)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true });
+
+    if (error || !rows || rows.length === 0) {
+      throw new Error('No media attachments found on this content item');
+    }
+
+    const readyAssets = rows
+      .map((r) => (r as unknown as { media_assets?: MediaAssetRow | null }).media_assets)
+      .filter((a): a is MediaAssetRow => Boolean(a && a.status === 'ready' && a.sha256));
+
+    if (readyAssets.length === 0) {
+      throw new Error('No ready media attachments found on this content item');
+    }
+
+    if (target.includeAll) {
+      return readyAssets.slice(0, MCP_MULTI_IMAGE_MAX_COUNT);
+    }
+
+    const index1 = target.attachmentIndex ?? 1;
+    if (index1 < 1 || index1 > readyAssets.length) {
+      throw new Error(
+        `Attachment index ${index1} is out of range. This content item has ${readyAssets.length} attachment(s).`
+      );
+    }
+
+    return [readyAssets[index1 - 1]];
+  }
+
+  throw new Error('Provide either media_asset_id or content_item_id');
+}
+
+/**
+ * Retrieves one or more images for multimodal AI visual inspection.
+ *
+ * Design guarantees:
+ *   - Reads the untouched original from private storage and verifies its SHA-256.
+ *   - Returns untouched original bytes when format & size are compatible with the
+ *     requested detail level and transport budget.
+ *   - Generates an ephemeral visual preview derivative ONLY when the original
+ *     exceeds transport limits or uses a non-vision-native format (TIFF/AVIF),
+ *     explicitly reporting `representation: "preview"` and `preview_reason`.
+ *   - Never modifies or overwrites the stored original binary.
+ *   - Always includes a short-lived `original_download_url` for untouched download.
+ */
+export async function retrieveMediaForVisualInspection(
+  supabase: SupabaseClient<Database>,
+  workspaceId: string,
+  target: MediaRetrievalTarget,
+  options: { detail?: 'standard' | 'high' } = {}
+): Promise<VisualInspectionItemResult[]> {
+  const detail = options.detail ?? 'standard';
+  const assets = await resolveMediaAssetsForTarget(supabase, workspaceId, target);
+
+  const isMulti = assets.length > 1;
+  const perImageMaxBytes = isMulti
+    ? Math.floor(MCP_MULTI_IMAGE_TOTAL_BUDGET_BYTES / assets.length)
+    : detail === 'high'
+      ? MCP_VISUAL_HIGH_MAX_BYTES
+      : MCP_VISUAL_STANDARD_MAX_BYTES;
+  const maxEdgePx =
+    detail === 'high' ? MCP_VISUAL_HIGH_MAX_EDGE_PX : MCP_VISUAL_STANDARD_MAX_EDGE_PX;
+
+  const results: VisualInspectionItemResult[] = [];
+
+  for (const asset of assets) {
+    const bucket = supabase.storage.from(asset.storage_bucket || MEDIA_STORAGE_BUCKET);
+    const { data: blob, error: dlErr } = await bucket.download(asset.storage_path);
+    if (dlErr || !blob) {
+      throw new Error(`Failed to retrieve stored image for media asset ${asset.id}`);
+    }
+
+    const originalBuffer = Buffer.from(await blob.arrayBuffer());
+    const actualSha = computeSha256(originalBuffer);
+    if (actualSha !== asset.sha256) {
+      throw new MediaValidationError(
+        'INTEGRITY_MISMATCH',
+        `Stored original integrity verification failed for media asset ${asset.id}.`
+      );
+    }
+
+    const [references, downloadInfo] = await Promise.all([
+      getMediaAttachmentReferences(supabase, workspaceId, asset.id),
+      createSignedOriginalDownloadUrl(supabase, workspaceId, asset.id),
+    ]);
+
+    const formatSupported = VISION_COMPATIBLE_FORMATS.has(asset.file_format);
+    const withinSize = originalBuffer.length <= perImageMaxBytes;
+    const withinDims =
+      detail === 'high'
+        ? true
+        : (asset.width ?? 0) <= maxEdgePx && (asset.height ?? 0) <= maxEdgePx;
+
+    let returnedBuffer: Buffer = originalBuffer;
+    let returnedMime = asset.mime_type;
+    let returnedWidth = asset.width;
+    let returnedHeight = asset.height;
+    let representation: 'original' | 'preview' = 'original';
+    let previewReason: string | null = null;
+
+    if (!formatSupported || !withinSize || !withinDims) {
+      const reasons: string[] = [];
+      if (!formatSupported) {
+        reasons.push(`original format (${asset.file_format.toUpperCase()}) is not natively supported by vision models`);
+      }
+      if (!withinSize) {
+        reasons.push(
+          `original size (${originalBuffer.length} bytes) exceeds ${detail} inspection budget (${perImageMaxBytes} bytes)`
+        );
+      }
+      if (!withinDims) {
+        reasons.push(
+          `original dimensions (${asset.width}x${asset.height}) exceed ${detail} inspection edge (${maxEdgePx}px); pass detail="high" for higher-resolution inspection`
+        );
+      }
+
+      const derivative = await renderVisualInspectionDerivative(originalBuffer, {
+        maxEdgePx,
+        maxBytes: perImageMaxBytes,
+        preferSharpText: detail === 'high',
+      });
+
+      returnedBuffer = derivative.buffer;
+      returnedMime = derivative.mimeType;
+      returnedWidth = derivative.width;
+      returnedHeight = derivative.height;
+      representation = 'preview';
+      previewReason = reasons.join('; ');
+    }
+
+    results.push({
+      imageBase64: returnedBuffer.toString('base64'),
+      imageMimeType: returnedMime,
+      metadata: {
+        media_asset_id: asset.id,
+        original_filename: asset.original_filename,
+        mime_type: asset.mime_type,
+        file_format: asset.file_format,
+        original_dimensions: { width: asset.width, height: asset.height },
+        original_size_bytes: asset.size_bytes,
+        sha256: asset.sha256!,
+        has_alpha: asset.has_alpha,
+        color_profile: asset.color_profile,
+        exif_orientation: asset.exif_orientation,
+        source_type: asset.source_type,
+        representation,
+        returned_mime_type: returnedMime,
+        returned_size_bytes: returnedBuffer.length,
+        returned_dimensions: { width: returnedWidth, height: returnedHeight },
+        preview_reason: previewReason,
+        integrity_verified: true,
+        attachment_references: references,
+        original_download_url: downloadInfo.download_url,
+        original_download_expires_in_seconds: downloadInfo.expires_in_seconds,
+      },
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Retrieves the untouched original binary file for download or downstream editing.
+ *
+ * NON-NEGOTIABLE FIDELITY INVARIANTS:
+ *   - NEVER resizes, recompresses, converts, or substitutes a preview.
+ *   - When `delivery` is `'inline_resource'` (or `'auto'` and `size_bytes <= MCP_ORIGINAL_INLINE_MAX_BYTES`),
+ *     downloads the untouched original bytes, verifies SHA-256, and returns them inline.
+ *   - When the untouched original exceeds the 2.8 MB inline transport ceiling (or
+ *     `delivery === 'download_url'`), returns `delivery_method: 'signed_download_url'`
+ *     pointing directly to the untouched original in private storage.
+ */
+export async function retrieveMediaOriginalFile(
+  supabase: SupabaseClient<Database>,
+  workspaceId: string,
+  target: Omit<MediaRetrievalTarget, 'includeAll'>,
+  options: { delivery?: 'auto' | 'download_url' | 'inline_resource' } = {}
+): Promise<OriginalFileRetrievalResult> {
+  const delivery = options.delivery ?? 'auto';
+  const [asset] = await resolveMediaAssetsForTarget(supabase, workspaceId, {
+    ...target,
+    includeAll: false,
+  });
+
+  const [references, downloadInfo] = await Promise.all([
+    getMediaAttachmentReferences(supabase, workspaceId, asset.id),
+    createSignedOriginalDownloadUrl(supabase, workspaceId, asset.id),
+  ]);
+
+  const safeUriFilename = encodeURIComponent(
+    sanitizeDownloadFilename(asset.original_filename, asset.file_format)
+  );
+  const resourceUri = `zahi://media/${asset.id}/original/${safeUriFilename}`;
+
+  const canDeliverInline =
+    delivery !== 'download_url' && asset.size_bytes <= MCP_ORIGINAL_INLINE_MAX_BYTES;
+
+  if (!canDeliverInline) {
+    const reason =
+      delivery === 'download_url'
+        ? 'Caller requested signed_download_url delivery for the untouched original.'
+        : `Untouched original (${asset.size_bytes} bytes) exceeds the ${MCP_ORIGINAL_INLINE_MAX_BYTES}-byte inline MCP response ceiling. Use download_url to retrieve the byte-for-byte original without compression.`;
+
+    return {
+      delivery_method: 'signed_download_url',
+      reason,
+      resourceUri,
+      inlineBase64: null,
+      metadata: {
+        media_asset_id: asset.id,
+        original_filename: asset.original_filename,
+        mime_type: asset.mime_type,
+        file_format: asset.file_format,
+        original_dimensions: { width: asset.width, height: asset.height },
+        original_size_bytes: asset.size_bytes,
+        sha256: asset.sha256!,
+        has_alpha: asset.has_alpha,
+        color_profile: asset.color_profile,
+        exif_orientation: asset.exif_orientation,
+        source_type: asset.source_type,
+        integrity_verified: true,
+        attachment_references: references,
+        download_url: downloadInfo.download_url,
+        download_expires_in_seconds: downloadInfo.expires_in_seconds,
+        inline_max_bytes: MCP_ORIGINAL_INLINE_MAX_BYTES,
+      },
+    };
+  }
+
+  const bucket = supabase.storage.from(asset.storage_bucket || MEDIA_STORAGE_BUCKET);
+  const { data: blob, error: dlErr } = await bucket.download(asset.storage_path);
+  if (dlErr || !blob) {
+    throw new Error(`Failed to retrieve stored original for media asset ${asset.id}`);
+  }
+
+  const originalBuffer = Buffer.from(await blob.arrayBuffer());
+  const actualSha = computeSha256(originalBuffer);
+  if (actualSha !== asset.sha256) {
+    throw new MediaValidationError(
+      'INTEGRITY_MISMATCH',
+      `Stored original integrity verification failed for media asset ${asset.id}.`
+    );
+  }
+
+  return {
+    delivery_method: 'inline_original_resource',
+    reason: null,
+    resourceUri,
+    inlineBase64: originalBuffer.toString('base64'),
+    metadata: {
+      media_asset_id: asset.id,
+      original_filename: asset.original_filename,
+      mime_type: asset.mime_type,
+      file_format: asset.file_format,
+      original_dimensions: { width: asset.width, height: asset.height },
+      original_size_bytes: asset.size_bytes,
+      sha256: asset.sha256!,
+      has_alpha: asset.has_alpha,
+      color_profile: asset.color_profile,
+      exif_orientation: asset.exif_orientation,
+      source_type: asset.source_type,
+      integrity_verified: true,
+      attachment_references: references,
+      download_url: downloadInfo.download_url,
+      download_expires_in_seconds: downloadInfo.expires_in_seconds,
+      inline_max_bytes: MCP_ORIGINAL_INLINE_MAX_BYTES,
+    },
+  };
 }
