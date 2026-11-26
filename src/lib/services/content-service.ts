@@ -6,6 +6,7 @@ import type {
   ContentStatus,
   Json,
 } from '@/types/database';
+import type { ContentMediaAttachmentWithAsset } from '@/lib/services/media-service';
 import {
   createContentSchema,
   updateContentSchema,
@@ -49,6 +50,7 @@ export interface ContentItemWithMeta {
     account_name: string | null;
     avatar_url: string | null;
   } | null;
+  attachments?: ContentMediaAttachmentWithAsset[];
 }
 
 export type SocialAccountRow = Database['public']['Tables']['social_accounts']['Row'];

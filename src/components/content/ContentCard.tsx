@@ -10,6 +10,7 @@ import {
   ArchiveRestore,
   Trash2,
   ArrowUpRight,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type { ContentItemWithMeta } from '@/lib/services/content-service';
 import type { SocialPlatform, ContentActionType, ContentStatus } from '@/types/database';
@@ -318,6 +319,37 @@ export function ContentCard({
             {targetRef.author_handle && <span>{targetRef.author_handle}</span>}
             {targetRef.subreddit && <span>r/{targetRef.subreddit}</span>}
             {targetRef.post_id && <span className="text-[var(--text-muted)]">#{targetRef.post_id}</span>}
+          </div>
+        )}
+
+        {/* Attached Media Thumbnail Strip */}
+        {item.attachments && item.attachments.length > 0 && (
+          <div className="flex items-center gap-1.5 pt-0.5">
+            {item.attachments.slice(0, 3).map((att) => {
+              const src = att.asset.preview_url || att.asset.original_url;
+              return (
+                <div
+                  key={att.id}
+                  className="h-11 w-14 rounded-[var(--radius-xs)] overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] shrink-0 flex items-center justify-center"
+                >
+                  {src ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={src}
+                      alt={att.alt_text || att.asset.original_filename}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                  )}
+                </div>
+              );
+            })}
+            {item.attachments.length > 3 && (
+              <span className="inline-flex items-center justify-center h-11 px-2 rounded-[var(--radius-xs)] bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-[10.5px] font-mono text-[var(--text-muted)]">
+                +{item.attachments.length - 3}
+              </span>
+            )}
           </div>
         )}
       </div>

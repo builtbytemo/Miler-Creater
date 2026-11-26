@@ -78,5 +78,7 @@ export interface ToolDefinition<TInput = any, TOutput = any> {
   category: ToolCategory;
   requiredScopes: ToolScope[];
   schema: z.ZodType<TInput>;
+  /** Optional MCP tool `_meta` annotations (e.g. `openai/fileParams` for ChatGPT). */
+  meta?: Record<string, unknown>;
   execute: (context: AIExecutionContext, input: TInput) => Promise<TOutput>;
 }

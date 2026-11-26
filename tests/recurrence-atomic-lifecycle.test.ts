@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, TaskStatus, TaskPriority } from '@/types/database';
 import {
@@ -506,7 +506,13 @@ describe('Recurring Task Atomic Completion and Lifecycle Suite (Stage 3)', () =>
   let db: ReturnType<typeof createMockDatabase>;
 
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-15T12:00:00.000Z'));
     db = createMockDatabase();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   describe('1. Authoritative Completion Routing & Bypass Prevention', () => {

@@ -11,7 +11,10 @@ export type AiAuditEventType =
   | 'oauth.token_exchanged'
   | 'oauth.token_refreshed'
   | 'oauth.token_revoked'
-  | 'oauth.auth_failed';
+  | 'oauth.auth_failed'
+  | 'media.uploaded'
+  | 'media.attached'
+  | 'media.removed';
 
 export interface LogAiAuditEventOptions {
   /** Workspace ID if known and verified, or null for unbound gateway auth failures */
@@ -19,7 +22,13 @@ export interface LogAiAuditEventOptions {
   actorType: AuditActorType;
   actorId: string;
   eventType: AiAuditEventType;
-  entityType: 'ai_api_token' | 'tool_execution' | 'workspace' | 'oauth_client' | 'oauth_grant';
+  entityType:
+    | 'ai_api_token'
+    | 'tool_execution'
+    | 'workspace'
+    | 'oauth_client'
+    | 'oauth_grant'
+    | 'media_asset';
   entityId?: string | null;
   details?: Record<string, unknown>;
   ipAddress?: string | null;

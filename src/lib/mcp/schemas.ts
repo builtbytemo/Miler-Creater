@@ -300,6 +300,11 @@ export const createContentItemInputSchema = z
     social_account_id: z.string().uuid().optional().nullable(),
     milestone_id: z.string().uuid().optional().nullable(),
     media_urls: z.array(mediaItemSchema).optional(),
+    media_asset_ids: z
+      .array(z.string().uuid('Each media_asset_id must be a valid UUID'))
+      .max(20)
+      .optional()
+      .describe('Optional list of already-uploaded workspace media_asset_ids to attach to this content item.'),
     external_links: z.array(externalLinkItemSchema).optional(),
     target_reference: targetReferenceSchema.optional().nullable(),
     created_from: z.enum(['content', 'calendar']).optional().describe('Use calendar for calendar-only placement; omit or use content for the Content tab and calendar left panel.'),
@@ -343,6 +348,11 @@ export const updateContentItemInputSchema = z
     social_account_id: z.string().uuid().optional().nullable(),
     milestone_id: z.string().uuid().optional().nullable(),
     media_urls: z.array(mediaItemSchema).optional(),
+    media_asset_ids: z
+      .array(z.string().uuid('Each media_asset_id must be a valid UUID'))
+      .max(20)
+      .optional()
+      .describe('Optional list of already-uploaded workspace media_asset_ids to attach to this content item.'),
     external_links: z.array(externalLinkItemSchema).optional(),
     target_reference: targetReferenceSchema.optional().nullable(),
     content_id: z.string().uuid('content_id must be a valid UUID'),

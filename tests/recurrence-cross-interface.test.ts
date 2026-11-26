@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, TaskPriority, TaskStatus } from '@/types/database';
 import {
@@ -378,9 +378,15 @@ describe('Stage 6: Cross-Interface Consistency and Integration Hardening', () =>
   let supabaseA: SupabaseClient<Database>;
 
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-15T12:00:00.000Z'));
     db = createCrossInterfaceMockDatabase();
     supabaseA = db.createClient();
     activeSupabaseClient = supabaseA;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   const getMcpContext = (workspaceId = wsA, userId = userA): AIExecutionContext => ({

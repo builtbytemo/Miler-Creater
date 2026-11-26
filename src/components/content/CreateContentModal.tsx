@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useId } from 'react';
+import { useState, useId, useRef } from 'react';
 import { useDialog } from '@/lib/hooks/use-dialog';
 import {
   X,
@@ -9,10 +9,20 @@ import {
   Link as LinkIcon,
   ChevronDown,
   ChevronUp,
+  Image as ImageIcon,
+  Upload,
+  FolderOpen,
+  Trash2,
 } from 'lucide-react';
 import type { SocialPlatform, ContentActionType, ContentStatus } from '@/types/database';
 import type { ContentItemWithMeta, SocialAccountRow } from '@/lib/services/content-service';
+import type { MediaAssetWithUrls } from '@/lib/services/media-service';
 import { createContentItemAction } from '@/lib/actions/content-actions';
+import {
+  attachMediaToContentAction,
+  listWorkspaceMediaAction,
+} from '@/lib/actions/media-actions';
+import { formatFileSize, uploadImageFileToZahi } from '@/lib/media/client';
 import {
   toLocalDatetimeString,
   parseLocalDatetimeString,
@@ -80,6 +90,14 @@ export function CreateContentModal({
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Staged media assets (uploaded or picked from workspace library)
+  const mediaInputRef = useRef<HTMLInputElement>(null);
+  const [stagedAssets, setStagedAssets] = useState<MediaAssetWithUrls[]>([]);
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [libraryAssets, setLibraryAssets] = useState<MediaAssetWithUrls[]>([]);
+  const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
+
   // Synchronize initial state when modal opens or defaultStatus/initialScheduledAt changes
   const syncKey = `${isOpen}:${defaultStatus}:${initialScheduledAt ?? ''}:${userTimeZone}`;
   const [prevSyncKey, setPrevSyncKey] = useState(syncKey);
@@ -105,9 +123,45 @@ export function CreateContentModal({
       setTargetAuthorHandle('');
       setSubreddit('');
       setIsTargetRefOpen(false);
+      setStagedAssets([]);
+      setIsLibraryOpen(false);
       setError(null);
     }
   }
+
+  const handleStageFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setError(null);
+    setIsUploadingMedia(true);
+    try {
+      for (const file of files) {
+        const res = await uploadImageFileToZahi(file, { workspaceId });
+        setStagedAssets((prev) =>
+          prev.some((a) => a.id === res.asset.id) ? prev : [...prev, res.asset]
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload image');
+    } finally {
+      setIsUploadingMedia(false);
+      if (mediaInputRef.current) mediaInputRef.current.value = '';
+    }
+  };
+
+  const handleToggleLibrary = async () => {
+    const next = !isLibraryOpen;
+    setIsLibraryOpen(next);
+    if (next) {
+      setIsLoadingLibrary(true);
+      try {
+        const res = await listWorkspaceMediaAction(workspaceId, { limit: 30 });
+        if (res.data) setLibraryAssets(res.data);
+      } finally {
+        setIsLoadingLibrary(false);
+      }
+    }
+  };
 
   const handlePlatformChange = (newPlatform: SocialPlatform) => {
     setPlatform(newPlatform);
@@ -200,7 +254,18 @@ export function CreateContentModal({
       }
 
       if (res.data) {
-        onContentCreated(res.data);
+        let finalItem = res.data;
+        if (stagedAssets.length > 0) {
+          const attachRes = await attachMediaToContentAction(
+            workspaceId,
+            res.data.id,
+            stagedAssets.map((a) => a.id)
+          );
+          if (attachRes.data) {
+            finalItem = { ...res.data, attachments: attachRes.data };
+          }
+        }
+        onContentCreated(finalItem);
       }
       onClose();
     } catch (err) {
@@ -355,6 +420,146 @@ export function CreateContentModal({
               placeholder="Write your draft, thoughts, or outline here..."
               className={`${inputBaseClass} font-sans leading-relaxed`}
             />
+          </div>
+
+          {/* Media Attachments */}
+          <div className="border border-[var(--border-subtle)] rounded-[var(--radius-md)] bg-[var(--bg-surface-muted)]/60 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                <ImageIcon className="w-3.5 h-3.5 text-[var(--text-tertiary)]" />
+                <span>Media Attachments (Original Quality)</span>
+                {stagedAssets.length > 0 && (
+                  <span className="text-[10.5px] px-1.5 py-0.2 rounded-[var(--radius-xs)] badge-neutral border font-mono">
+                    {stagedAssets.length}
+                  </span>
+                )}
+              </span>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleLibrary()}
+                  className="btn-secondary px-2.5 py-1 text-[11px] font-medium"
+                >
+                  <FolderOpen className="w-3 h-3 text-[var(--text-muted)]" />
+                  <span>{isLibraryOpen ? 'Hide Library' : 'Library'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isUploadingMedia}
+                  onClick={() => mediaInputRef.current?.click()}
+                  className="btn-secondary px-2.5 py-1 text-[11px] font-medium disabled:opacity-50"
+                >
+                  {isUploadingMedia ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Upload className="w-3 h-3 text-[var(--text-muted)]" />
+                  )}
+                  <span>{isUploadingMedia ? 'Uploading…' : 'Upload images'}</span>
+                </button>
+              </div>
+            </div>
+
+            <input
+              ref={mediaInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/tiff,.png,.jpg,.jpeg,.webp,.gif,.avif,.tif,.tiff"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) void handleStageFiles(e.target.files);
+              }}
+            />
+
+            {isLibraryOpen && (
+              <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                {isLoadingLibrary ? (
+                  <p className="text-[11px] text-[var(--text-muted)]">Loading workspace library…</p>
+                ) : libraryAssets.length === 0 ? (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    No reusable workspace images yet.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 max-h-36 overflow-y-auto">
+                    {libraryAssets.map((asset) => {
+                      const selected = stagedAssets.some((s) => s.id === asset.id);
+                      return (
+                        <button
+                          key={asset.id}
+                          type="button"
+                          onClick={() =>
+                            setStagedAssets((prev) =>
+                              selected
+                                ? prev.filter((a) => a.id !== asset.id)
+                                : [...prev, asset]
+                            )
+                          }
+                          className={`rounded-[var(--radius-xs)] border p-1 text-left transition-colors ${
+                            selected
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/10'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+                          }`}
+                        >
+                          <div className="aspect-video rounded overflow-hidden bg-[var(--bg-surface-muted)] mb-1">
+                            {(asset.preview_url || asset.original_url) && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={asset.preview_url || asset.original_url || ''}
+                                alt={asset.original_filename}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                          </div>
+                          <p className="text-[10px] truncate text-[var(--text-primary)]">
+                            {asset.original_filename}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {stagedAssets.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+                {stagedAssets.map((asset) => (
+                  <div
+                    key={asset.id}
+                    className="flex items-center gap-2 p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                  >
+                    <div className="h-9 w-11 rounded-[var(--radius-xs)] overflow-hidden bg-[var(--bg-surface-muted)] shrink-0">
+                      {(asset.preview_url || asset.original_url) && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={asset.preview_url || asset.original_url || ''}
+                          alt={asset.original_filename}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[10.5px] font-medium text-[var(--text-primary)] truncate">
+                        {asset.original_filename}
+                      </p>
+                      <p className="text-[9.5px] text-[var(--text-muted)] font-mono">
+                        {asset.file_format.toUpperCase()} · {formatFileSize(asset.size_bytes)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStagedAssets((prev) => prev.filter((a) => a.id !== asset.id))
+                      }
+                      aria-label={`Remove ${asset.original_filename}`}
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--status-danger-text)]"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Contextual Target Reference (Collapsible) */}

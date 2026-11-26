@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, TaskPriority, TaskStatus } from '@/types/database';
 import {
@@ -400,9 +400,15 @@ describe('Stage 7: Comprehensive Verification and Release Readiness', () => {
   let supabase: SupabaseClient<Database>;
 
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-15T12:00:00.000Z'));
     db = createE2eMockDatabase();
     supabase = db.createClient();
     activeSupabaseClient = supabase;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   const getMcpContext = (workspaceId = wsId, uid = userId): AIExecutionContext => ({
