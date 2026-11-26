@@ -70,6 +70,56 @@ export interface ToolExecutionResult<T = unknown> {
 }
 
 /**
+ * Native MCP multimodal content block returned directly in CallToolResult.content.
+ */
+export type McpToolContentBlock =
+  | {
+      type: 'text';
+      text: string;
+    }
+  | {
+      type: 'image';
+      data: string;
+      mimeType: string;
+    }
+  | {
+      type: 'resource';
+      resource: {
+        uri: string;
+        mimeType?: string;
+        blob: string;
+      };
+    }
+  | {
+      type: 'resource_link';
+      uri: string;
+      name: string;
+      mimeType?: string;
+      description?: string;
+    };
+
+/**
+ * Sentinel return payload for MCP tools that emit native multimodal content blocks
+ * (e.g. image content blocks, embedded binary resources, and structuredContent)
+ * instead of flattening output into a single text block.
+ */
+export interface McpRichToolOutput {
+  __mcpRichOutput: true;
+  content: McpToolContentBlock[];
+  structuredContent?: Record<string, unknown>;
+}
+
+export function isMcpRichToolOutput(value: unknown): value is McpRichToolOutput {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    '__mcpRichOutput' in value &&
+    (value as { __mcpRichOutput?: unknown }).__mcpRichOutput === true &&
+    Array.isArray((value as { content?: unknown }).content)
+  );
+}
+
+/**
  * Type definition for a registered MCP tool.
  */
 export interface ToolDefinition<TInput = any, TOutput = any> {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ToolDefinition } from './types';
+import type { McpRichToolOutput, McpToolContentBlock, ToolDefinition } from './types';
 import { logAiAuditEvent } from './audit';
 import {
   attachMediaToContent,
@@ -13,6 +13,9 @@ import {
   removeContentMedia,
   reorderContentMedia,
   replaceContentMedia,
+  resolveMediaAssetsForTarget,
+  retrieveMediaForVisualInspection,
+  retrieveMediaOriginalFile,
 } from '@/lib/services/media-service';
 import { fetchExternalImageSafely } from '@/lib/media/ssrf';
 import {
@@ -148,12 +151,81 @@ const getMediaMetadataToolSchema = z
 
 const getMediaDownloadUrlToolSchema = z
   .object({
-    media_asset_id: uuid,
+    media_asset_id: uuid.optional(),
+    content_item_id: uuid.optional(),
+    attachment_index: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_ATTACHMENTS_PER_CONTENT)
+      .default(1)
+      .describe('1-based attachment order when resolving from content_item_id (defaults to 1).'),
   })
-  .strict();
+  .strict()
+  .refine((d) => Boolean(d.media_asset_id || d.content_item_id), {
+    message: 'Provide either media_asset_id or content_item_id',
+  });
+
+const getMediaImageToolSchema = z
+  .object({
+    media_asset_id: uuid.optional().describe('Direct workspace media_asset_id to visually inspect.'),
+    content_item_id: uuid
+      .optional()
+      .describe('Content item ID whose attached image(s) should be retrieved for visual inspection.'),
+    attachment_index: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_ATTACHMENTS_PER_CONTENT)
+      .default(1)
+      .describe('1-based attachment index when retrieving a single image from content_item_id (defaults to 1).'),
+    include_all: z
+      .boolean()
+      .default(false)
+      .describe('When true with content_item_id, returns up to 4 attached images in one response for comparison.'),
+    detail: z
+      .enum(['standard', 'high'])
+      .default('standard')
+      .describe('Use "high" for dense screenshots, small text, or fine visual details; "standard" for general inspection.'),
+  })
+  .strict()
+  .refine((d) => Boolean(d.media_asset_id || d.content_item_id), {
+    message: 'Provide either media_asset_id or content_item_id',
+  });
+
+const getMediaOriginalToolSchema = z
+  .object({
+    media_asset_id: uuid.optional().describe('Direct workspace media_asset_id to retrieve untouched.'),
+    content_item_id: uuid
+      .optional()
+      .describe('Content item ID whose attached original file should be retrieved.'),
+    attachment_index: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_ATTACHMENTS_PER_CONTENT)
+      .default(1)
+      .describe('1-based attachment index when resolving from content_item_id (defaults to 1).'),
+    delivery: z
+      .enum(['auto', 'download_url', 'inline_resource'])
+      .default('auto')
+      .describe(
+        'auto: returns untouched original as an embedded MCP resource if <= 2.8 MB, else signed download_url; download_url: always returns short-lived signed download URL; inline_resource: requests embedded original resource (falls back to signed download_url without compression if > 2.8 MB).'
+      ),
+  })
+  .strict()
+  .refine((d) => Boolean(d.media_asset_id || d.content_item_id), {
+    message: 'Provide either media_asset_id or content_item_id',
+  });
 
 const listWorkspaceMediaToolSchema = z
   .object({
+    search: z
+      .string()
+      .trim()
+      .max(200)
+      .optional()
+      .describe('Optional case-insensitive filename substring filter (e.g. "waitlist", "screenshot").'),
     limit: z.number().int().min(1).max(100).default(30),
     offset: z.number().int().min(0).max(10000).default(0),
   })
@@ -465,25 +537,143 @@ export const MEDIA_TOOLS: Record<string, ToolDefinition> = {
     },
   },
 
+  get_media_image: {
+    name: 'get_media_image',
+    description:
+      'Retrieve actual image content from Zahi as native MCP image content block(s) for multimodal visual inspection, alongside structured original metadata, attachment references, and a short-lived original download URL. Accepts media_asset_id or content_item_id (with optional 1-based attachment_index or include_all=true). Use detail="high" for screenshots or fine text. Never alters stored originals.',
+    category: 'read',
+    requiredScopes: ['content:read'],
+    schema: getMediaImageToolSchema,
+    execute: async (c, v: z.infer<typeof getMediaImageToolSchema>): Promise<McpRichToolOutput> => {
+      const items = await retrieveMediaForVisualInspection(
+        c.supabase,
+        c.workspaceId,
+        {
+          mediaAssetId: v.media_asset_id,
+          contentItemId: v.content_item_id,
+          attachmentIndex: v.attachment_index,
+          includeAll: v.include_all,
+        },
+        { detail: v.detail }
+      );
+
+      const content: McpToolContentBlock[] = [];
+      for (const item of items) {
+        content.push({
+          type: 'image',
+          data: item.imageBase64,
+          mimeType: item.imageMimeType,
+        });
+      }
+
+      const structuredPayload =
+        items.length === 1
+          ? {
+              count: 1,
+              image: items[0].metadata,
+              images: [items[0].metadata],
+            }
+          : {
+              count: items.length,
+              images: items.map((i) => i.metadata),
+            };
+
+      content.push({
+        type: 'text',
+        text: JSON.stringify(structuredPayload, null, 2),
+      });
+
+      return {
+        __mcpRichOutput: true,
+        content,
+        structuredContent: structuredPayload,
+      };
+    },
+  },
+
+  get_media_original: {
+    name: 'get_media_original',
+    description:
+      'Retrieve the untouched, byte-for-byte original media file (never resized, recompressed, or format-converted) with SHA-256 verification. Returns an embedded MCP binary resource when <= 2.8 MB (unless delivery="download_url") plus a short-lived authorized download URL for direct download or larger files.',
+    category: 'read',
+    requiredScopes: ['content:read'],
+    schema: getMediaOriginalToolSchema,
+    execute: async (c, v: z.infer<typeof getMediaOriginalToolSchema>): Promise<McpRichToolOutput> => {
+      const res = await retrieveMediaOriginalFile(
+        c.supabase,
+        c.workspaceId,
+        {
+          mediaAssetId: v.media_asset_id,
+          contentItemId: v.content_item_id,
+          attachmentIndex: v.attachment_index,
+        },
+        { delivery: v.delivery }
+      );
+
+      const content: McpToolContentBlock[] = [];
+      if (res.delivery_method === 'inline_original_resource' && res.inlineBase64) {
+        content.push({
+          type: 'resource',
+          resource: {
+            uri: res.resourceUri,
+            mimeType: res.metadata.mime_type,
+            blob: res.inlineBase64,
+          },
+        });
+      }
+
+      const structuredPayload = {
+        delivery_method: res.delivery_method,
+        reason: res.reason,
+        resource_uri: res.resourceUri,
+        ...res.metadata,
+      };
+
+      content.push({
+        type: 'text',
+        text: JSON.stringify(structuredPayload, null, 2),
+      });
+
+      return {
+        __mcpRichOutput: true,
+        content,
+        structuredContent: structuredPayload,
+      };
+    },
+  },
+
   get_media_download_url: {
     name: 'get_media_download_url',
     description:
-      'Obtain a short-lived authorized download URL pointing directly to the untouched original binary file, along with its authoritative SHA-256 checksum.',
+      'Obtain a short-lived authorized download URL pointing directly to the untouched original binary file, along with its authoritative SHA-256 checksum. Accepts media_asset_id or content_item_id + attachment_index.',
     category: 'read',
     requiredScopes: ['content:read'],
     schema: getMediaDownloadUrlToolSchema,
-    execute: (c, v: z.infer<typeof getMediaDownloadUrlToolSchema>) =>
-      createSignedOriginalDownloadUrl(c.supabase, c.workspaceId, v.media_asset_id),
+    execute: async (c, v: z.infer<typeof getMediaDownloadUrlToolSchema>) => {
+      let assetId = v.media_asset_id;
+      if (!assetId) {
+        const [resolved] = await resolveMediaAssetsForTarget(c.supabase, c.workspaceId, {
+          contentItemId: v.content_item_id,
+          attachmentIndex: v.attachment_index,
+        });
+        assetId = resolved.id;
+      }
+      return createSignedOriginalDownloadUrl(c.supabase, c.workspaceId, assetId);
+    },
   },
 
   list_workspace_media: {
     name: 'list_workspace_media',
     description:
-      'List reusable original media assets already stored in this workspace so they can be attached to multiple content items without duplicating storage.',
+      'List reusable original media assets already stored in this workspace (with optional filename search filter) so they can be inspected, downloaded, or attached to multiple content items without duplicating storage.',
     category: 'read',
     requiredScopes: ['content:read'],
     schema: listWorkspaceMediaToolSchema,
     execute: (c, v: z.infer<typeof listWorkspaceMediaToolSchema>) =>
-      listWorkspaceMedia(c.supabase, c.workspaceId, { limit: v.limit, offset: v.offset }),
+      listWorkspaceMedia(c.supabase, c.workspaceId, {
+        search: v.search,
+        limit: v.limit,
+        offset: v.offset,
+      }),
   },
 };

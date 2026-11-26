@@ -69,9 +69,9 @@ describe('Unified AI Tool Dispatcher (Phase 7.3)', () => {
   describe('Registry Integrity and Authoritative Tool Count', () => {
     it('registers the complete workspace tool catalog', () => {
       const names = getRegisteredToolNames();
-      expect(names).toHaveLength(41);
-      expect(listToolDefinitions()).toHaveLength(41);
-      expect(Object.keys(TOOL_REGISTRY)).toHaveLength(41);
+      expect(names).toHaveLength(43);
+      expect(listToolDefinitions()).toHaveLength(43);
+      expect(Object.keys(TOOL_REGISTRY)).toHaveLength(43);
     });
 
     it('retains the original tools alongside the workspace extensions', () => {
@@ -79,7 +79,7 @@ describe('Unified AI Tool Dispatcher (Phase 7.3)', () => {
       const readTools = tools.filter((t) => t.category === 'read');
       const writeTools = tools.filter((t) => t.category === 'write');
 
-      expect(readTools).toHaveLength(16);
+      expect(readTools).toHaveLength(18);
       expect(writeTools).toHaveLength(25);
 
       expect(readTools.map((t) => t.name)).toEqual(expect.arrayContaining([

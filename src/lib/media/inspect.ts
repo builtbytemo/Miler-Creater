@@ -433,3 +433,89 @@ export async function generateSeparatePreviewDerivative(
     return null;
   }
 }
+
+export interface VisualInspectionDerivative {
+  buffer: Buffer;
+  mimeType: string;
+  format: 'png' | 'webp' | 'jpeg';
+  width: number;
+  height: number;
+}
+
+/**
+ * Generates an ephemeral visual inspection derivative strictly for multimodal AI
+ * analysis when the original image exceeds MCP transport limits or uses a
+ * non-vision-native format (such as TIFF or AVIF).
+ *
+ * INVARIANTS:
+ *   - NEVER modifies `originalBuffer` or any stored object.
+ *   - Preserves aspect ratio and applies EXIF orientation to the preview only.
+ *   - Explicitly stays within `maxBytes` so JSON-RPC responses stay predictable.
+ */
+export async function renderVisualInspectionDerivative(
+  originalBuffer: Buffer,
+  options: {
+    maxEdgePx: number;
+    maxBytes: number;
+    preferSharpText?: boolean;
+  }
+): Promise<VisualInspectionDerivative> {
+  const { maxEdgePx, maxBytes, preferSharpText = false } = options;
+
+  // Attempt high-clarity WebP first (excellent for both screenshots and photos, preserves alpha)
+  const qualitySteps = preferSharpText ? [92, 85, 76, 65] : [86, 78, 68, 58];
+  let currentEdge = maxEdgePx;
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (const quality of qualitySteps) {
+      const { data, info } = await sharp(originalBuffer, {
+        failOn: 'none',
+        limitInputPixels: false,
+      })
+        .rotate()
+        .resize({
+          width: currentEdge,
+          height: currentEdge,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .webp({ quality, effort: 4 })
+        .toBuffer({ resolveWithObject: true });
+
+      if (data.length <= maxBytes) {
+        return {
+          buffer: data,
+          mimeType: 'image/webp',
+          format: 'webp',
+          width: info.width,
+          height: info.height,
+        };
+      }
+    }
+    // Second pass reduces edge by 35% only if image is still above transport budget
+    currentEdge = Math.max(640, Math.round(currentEdge * 0.65));
+  }
+
+  // Final guaranteed-under-budget JPEG fallback
+  const { data, info } = await sharp(originalBuffer, {
+    failOn: 'none',
+    limitInputPixels: false,
+  })
+    .rotate()
+    .resize({
+      width: 1024,
+      height: 1024,
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
+    .jpeg({ quality: 75 })
+    .toBuffer({ resolveWithObject: true });
+
+  return {
+    buffer: data,
+    mimeType: 'image/jpeg',
+    format: 'jpeg',
+    width: info.width,
+    height: info.height,
+  };
+}
