@@ -5,6 +5,7 @@ import {
   FORMAT_TO_EXTENSIONS,
   FORMAT_TO_MIME,
   getMaxMediaFileSizeBytes,
+  MAX_IMAGE_INPUT_PIXELS,
   PREVIEW_DIMENSION_THRESHOLD_PX,
   PREVIEW_MAX_EDGE_PX,
   PREVIEW_SIZE_THRESHOLD_BYTES,
@@ -317,7 +318,7 @@ export async function inspectImageBuffer(
   // Strictly read-only metadata inspection (never writes back to `buffer`)
   let sharpMeta: SharpMetadata;
   try {
-    sharpMeta = await sharp(buffer, { failOn: 'none', limitInputPixels: false }).metadata();
+    sharpMeta = await sharp(buffer, { failOn: 'none', limitInputPixels: MAX_IMAGE_INPUT_PIXELS }).metadata();
   } catch {
     throw new MediaValidationError(
       'CORRUPT_IMAGE',
@@ -419,7 +420,7 @@ export async function generateSeparatePreviewDerivative(
   }
 
   try {
-    return await sharp(originalBuffer, { failOn: 'none', limitInputPixels: false })
+    return await sharp(originalBuffer, { failOn: 'none', limitInputPixels: MAX_IMAGE_INPUT_PIXELS })
       .rotate()
       .resize({
         width: PREVIEW_MAX_EDGE_PX,
@@ -470,7 +471,7 @@ export async function renderVisualInspectionDerivative(
     for (const quality of qualitySteps) {
       const { data, info } = await sharp(originalBuffer, {
         failOn: 'none',
-        limitInputPixels: false,
+        limitInputPixels: MAX_IMAGE_INPUT_PIXELS,
       })
         .rotate()
         .resize({
@@ -499,7 +500,7 @@ export async function renderVisualInspectionDerivative(
   // Final guaranteed-under-budget JPEG fallback
   const { data, info } = await sharp(originalBuffer, {
     failOn: 'none',
-    limitInputPixels: false,
+    limitInputPixels: MAX_IMAGE_INPUT_PIXELS,
   })
     .rotate()
     .resize({

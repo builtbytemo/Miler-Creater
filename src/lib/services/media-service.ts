@@ -1279,6 +1279,8 @@ export interface VisualInspectionItemResult {
     preview_reason: string | null;
     integrity_verified: boolean;
     attachment_references: MediaAttachmentReferenceSummary[];
+    display_url: string | null;
+    display_url_expires_in_seconds: number;
     original_download_url: string;
     original_download_expires_in_seconds: number;
   };
@@ -1478,9 +1480,15 @@ export async function retrieveMediaForVisualInspection(
       );
     }
 
-    const [references, downloadInfo] = await Promise.all([
+    const displayPath =
+      asset.file_format === 'tiff' && asset.preview_storage_path
+        ? asset.preview_storage_path
+        : asset.preview_storage_path || asset.storage_path;
+
+    const [references, downloadInfo, displaySignRes] = await Promise.all([
       getMediaAttachmentReferences(supabase, workspaceId, asset.id),
       createSignedOriginalDownloadUrl(supabase, workspaceId, asset.id),
+      bucket.createSignedUrl(displayPath, SIGNED_PREVIEW_TTL_SECONDS),
     ]);
 
     const formatSupported = VISION_COMPATIBLE_FORMATS.has(asset.file_format);
@@ -1549,6 +1557,8 @@ export async function retrieveMediaForVisualInspection(
         preview_reason: previewReason,
         integrity_verified: true,
         attachment_references: references,
+        display_url: displaySignRes?.data?.signedUrl ?? null,
+        display_url_expires_in_seconds: SIGNED_PREVIEW_TTL_SECONDS,
         original_download_url: downloadInfo.download_url,
         original_download_expires_in_seconds: downloadInfo.expires_in_seconds,
       },

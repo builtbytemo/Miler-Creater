@@ -5,6 +5,9 @@ export const MEDIA_STORAGE_BUCKET = 'content-media';
 /** Hard Supabase bucket ceiling (50 MiB). */
 export const HARD_BUCKET_MAX_BYTES = 50 * 1024 * 1024;
 
+/** Maximum decoded pixel count (100 MP) to defend against decompression bombs. */
+export const MAX_IMAGE_INPUT_PIXELS = 100_000_000;
+
 /** Default application-level maximum file size (25 MB). */
 export const DEFAULT_MAX_MEDIA_SIZE_BYTES = 25 * 1024 * 1024;
 
